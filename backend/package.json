@@ -1,0 +1,36 @@
+{
+  "name": "carbon-quest-backend",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Carbon Quest Express.js backend API",
+  "type": "module",
+  "main": "src/server.js",
+  "scripts": {
+    "start": "node src/server.js",
+    "dev": "node --watch src/server.js",
+    "db:init": "node src/db/initDb.js",
+    "db:test": "node src/db/testDb.js",
+    "seed:admin": "node src/db/seedAdmin.js",
+    "promote:admin": "node src/db/promoteAdmin.js"
+  },
+  "dependencies": {
+    "bcrypt": "^6.0.0",
+    "cors": "^2.8.5",
+    "dotenv": "^16.4.7",
+    "ethers": "^6.17.0",
+    "express": "^4.21.2",
+    "express-validator": "^7.2.1",
+    "helmet": "^8.0.0",
+    "jsonwebtoken": "^9.0.3",
+    "morgan": "^1.10.0",
+    "multer": "^2.5.0",
+    "pdfkit": "^0.21.0",
+    "pg": "^8.23.1",
+    "qrcode": "^1.5.4"
+  },
+  "devDependencies": {
+    "jsqr": "^1.4.0",
+    "pdf-parse": "^2.4.5",
+    "pngjs": "^7.0.0"
+  }
+}

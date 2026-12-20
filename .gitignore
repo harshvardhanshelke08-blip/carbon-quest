@@ -1,0 +1,33 @@
+# Environment variables (never commit real secrets)
+.env
+.env.*
+!.env.example
+
+# Key and certificate files
+*.pem
+*.key
+
+# Dependencies
+node_modules/
+
+# Build outputs
+dist/
+frontend/dist/
+blockchain/artifacts/
+blockchain/cache/
+blockchain/typechain-types/
+coverage/
+coverage.json
+
+# Logs
+*.log
+npm-debug.log*
+
+# Temporary uploads and generated certificates
+backend/uploads/
+backend/certificates/
+tmp/
+
+# OS files
+.DS_Store
+Thumbs.db
