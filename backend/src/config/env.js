@@ -57,15 +57,50 @@ if (rawRpcUrl && !/^https?:\/\/.+/.test(rawRpcUrl)) {
   );
 }
 
+const rawDbSsl = (process.env.DB_SSL || '').trim().toLowerCase();
+const dbSsl =
+  rawDbSsl === 'true'
+    ? true
+    : rawDbSsl === 'false'
+      ? false
+      : databaseUrl.includes('-postgres.render.com') ||
+        databaseUrl.includes('sslmode=require') ||
+        databaseUrl.includes('ssl=true');
+
+const pinataJwt = (process.env.PINATA_JWT || '').trim();
+const ipfsProvider = (
+  process.env.IPFS_PROVIDER || (pinataJwt ? 'pinata' : 'kubo')
+)
+  .trim()
+  .toLowerCase();
+if (!['kubo', 'pinata'].includes(ipfsProvider)) {
+  throw new Error(
+    `Invalid IPFS_PROVIDER "${ipfsProvider}". Expected "kubo" or "pinata".`
+  );
+}
+
+const pinataGatewayDomain = (
+  process.env.PINATA_GATEWAY_DOMAIN || 'gateway.pinata.cloud'
+)
+  .trim()
+  .replace(/^https?:\/\//i, '')
+  .replace(/\/.*$/, '');
+const pinataGatewayToken = (process.env.PINATA_GATEWAY_TOKEN || '').trim();
+
 export const env = Object.freeze({
   nodeEnv: process.env.NODE_ENV || 'development',
   port: rawPort,
   allowedOrigins: rawOrigins,
   databaseUrl,
+  dbSsl,
   jwtSecret,
   jwtExpiresIn: process.env.JWT_EXPIRES_IN || '1d',
   bcryptSaltRounds,
+  ipfsProvider,
   kuboApiUrl,
+  pinataJwt,
+  pinataGatewayDomain,
+  pinataGatewayToken,
   ipfsTimeoutMs,
   blockchainNetwork: (process.env.BLOCKCHAIN_NETWORK || 'sepolia').trim(),
   blockchainChainId,

@@ -1,15 +1,28 @@
 import bcrypt from 'bcrypt';
 import { env } from '../config/env.js';
 import { closePool } from '../config/db.js';
-import { upsertAdminUser } from '../models/userModel.js';
+import { findUserByEmail, upsertAdminUser } from '../models/userModel.js';
 
 async function seedAdmin() {
+  const ifMissingOnly = process.argv.includes('--if-missing');
   const fullName = (process.env.ADMIN_FULL_NAME || '').trim();
   const email = (process.env.ADMIN_EMAIL || '').trim().toLowerCase();
   const password = process.env.ADMIN_PASSWORD || '';
   const walletAddress = (process.env.ADMIN_WALLET_ADDRESS || '').trim() || null;
 
+  if (ifMissingOnly && email) {
+    const existing = await findUserByEmail(email);
+    if (existing && existing.role === 'ADMIN') {
+      console.log(`Initial ADMIN "${existing.email}" already exists. Skipping seed.`);
+      return;
+    }
+  }
+
   if (!fullName || !email || !password) {
+    if (ifMissingOnly) {
+      console.log('Skipping seed:admin (--if-missing): ADMIN_* env variables not all set.');
+      return;
+    }
     throw new Error(
       'ADMIN_FULL_NAME, ADMIN_EMAIL, and ADMIN_PASSWORD must be set in backend/.env before running seed:admin'
     );

@@ -7,11 +7,15 @@
   "main": "src/server.js",
   "scripts": {
     "start": "node src/server.js",
+    "start:render": "node src/db/initDb.js && node src/db/seedAdmin.js --if-missing && node src/server.js",
     "dev": "node --watch src/server.js",
     "db:init": "node src/db/initDb.js",
     "db:test": "node src/db/testDb.js",
     "seed:admin": "node src/db/seedAdmin.js",
     "promote:admin": "node src/db/promoteAdmin.js"
+  },
+  "engines": {
+    "node": ">=20.0.0"
   },
   "dependencies": {
     "bcrypt": "^6.0.0",

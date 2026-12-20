@@ -10,10 +10,12 @@ import AppError from '../utils/AppError.js';
 import {
   findCertificateByCode,
   findCertificateByOnchainId,
+  findCertificatePdfByCode,
   findCertificatesByUserId,
-  updateCertificatePdfPath,
+  updateCertificatePdfStorage,
 } from '../models/certificateModel.js';
 import { readCertificateFromChain } from './blockchainService.js';
+import { getFileFromIpfs, uploadBufferToIpfs } from './ipfsService.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -296,17 +298,31 @@ export async function generateAndStoreCertificatePdf(certificateCode) {
   const pdfBuffer = await renderCertificatePdfBuffer(cert, qrBuffer, verificationUrl);
 
   const safeFileName = `CarbonQuest-Certificate-${cert.certificateCode.replace(/[^a-zA-Z0-9-_]/g, '')}.pdf`;
-  const relativePath = `certificates/${safeFileName}`;
-  const absolutePath = path.join(CERTIFICATES_DIR, safeFileName);
 
-  await fsPromises.writeFile(absolutePath, pdfBuffer);
-  await updateCertificatePdfPath(cert.id, relativePath);
+  let pdfIpfsCid = null;
+  try {
+    const pinned = await uploadBufferToIpfs(pdfBuffer, safeFileName, 'application/pdf');
+    pdfIpfsCid = pinned?.cid || null;
+  } catch (err) {
+    // Keep certificate issuance resilient even if IPFS pinning for the PDF fails transiently
+    console.warn(`[Certificate IPFS Pin Warning] ${err.message}`);
+  }
+
+  const persistentRef = pdfIpfsCid
+    ? `ipfs://${pdfIpfsCid}`
+    : `db-storage://certificates/${safeFileName}`;
+
+  await updateCertificatePdfStorage(cert.id, {
+    pdfPath: persistentRef,
+    pdfIpfsCid,
+    pdfData: pdfBuffer,
+  });
 
   return {
     cert,
     fileName: safeFileName,
-    relativePath,
-    absolutePath,
+    relativePath: persistentRef,
+    pdfIpfsCid,
     pdfBuffer,
     qrBuffer,
     verificationUrl,
@@ -338,11 +354,26 @@ export async function getDownloadableCertificatePdf(certificateCode, requester) 
   }
 
   const safeFileName = `CarbonQuest-Certificate-${cert.certificateCode.replace(/[^a-zA-Z0-9-_]/g, '')}.pdf`;
-  const absolutePath = path.join(CERTIFICATES_DIR, safeFileName);
+  const storedPdf = await findCertificatePdfByCode(cert.certificateCode);
 
-  if (fs.existsSync(absolutePath)) {
-    const buffer = await fsPromises.readFile(absolutePath);
-    return { cert, fileName: safeFileName, pdfBuffer: buffer };
+  if (storedPdf?.pdfData && Buffer.isBuffer(storedPdf.pdfData) && storedPdf.pdfData.length > 0) {
+    return { cert, fileName: safeFileName, pdfBuffer: storedPdf.pdfData };
+  }
+
+  if (storedPdf?.pdfIpfsCid) {
+    try {
+      const ipfsFile = await getFileFromIpfs(storedPdf.pdfIpfsCid);
+      if (ipfsFile?.buffer?.length > 0) {
+        await updateCertificatePdfStorage(cert.id, {
+          pdfPath: `ipfs://${storedPdf.pdfIpfsCid}`,
+          pdfIpfsCid: storedPdf.pdfIpfsCid,
+          pdfData: ipfsFile.buffer,
+        });
+        return { cert, fileName: safeFileName, pdfBuffer: ipfsFile.buffer };
+      }
+    } catch {
+      // Fall through to deterministic regeneration and re-persistence
+    }
   }
 
   const generated = await generateAndStoreCertificatePdf(cert.certificateCode);

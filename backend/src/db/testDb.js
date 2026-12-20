@@ -136,7 +136,7 @@ async function main() {
         activityId,
         userId,
         'CQ-2026-TEST-0001',
-        1,
+        999999001,
         'bafybeigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdi',
         '0x' + 'a'.repeat(64),
       ]

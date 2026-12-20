@@ -10,6 +10,19 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 async function ensureDatabaseExists() {
+  try {
+    await pool.query('SELECT 1');
+    const parsedUrl = new URL(env.databaseUrl);
+    const dbName = parsedUrl.pathname.replace(/^\//, '') || 'target database';
+    console.log(`Connected to PostgreSQL database "${dbName}".`);
+    return;
+  } catch (err) {
+    // PostgreSQL error 3D000 = database does not exist yet (expected on fresh local setup)
+    if (err.code !== '3D000') {
+      throw err;
+    }
+  }
+
   const parsedUrl = new URL(env.databaseUrl);
   const dbName = parsedUrl.pathname.replace(/^\//, '');
 
@@ -18,7 +31,10 @@ async function ensureDatabaseExists() {
   }
 
   parsedUrl.pathname = '/postgres';
-  const adminClient = new Client({ connectionString: parsedUrl.toString() });
+  const adminClient = new Client({
+    connectionString: parsedUrl.toString(),
+    ssl: env.dbSsl ? { rejectUnauthorized: false } : false,
+  });
 
   await adminClient.connect();
   try {

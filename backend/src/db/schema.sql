@@ -105,9 +105,14 @@ CREATE TABLE IF NOT EXISTS certificates (
   ipfs_cid VARCHAR(255) NOT NULL,
   metadata_hash VARCHAR(66) NOT NULL,
   pdf_path TEXT,
+  pdf_ipfs_cid VARCHAR(255),
+  pdf_data BYTEA,
   issued_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+ALTER TABLE certificates ADD COLUMN IF NOT EXISTS pdf_ipfs_cid VARCHAR(255);
+ALTER TABLE certificates ADD COLUMN IF NOT EXISTS pdf_data BYTEA;
 
 CREATE INDEX IF NOT EXISTS idx_certificates_user_id ON certificates (user_id);
 CREATE INDEX IF NOT EXISTS idx_certificates_code ON certificates (certificate_code);

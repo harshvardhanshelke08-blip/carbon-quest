@@ -8,6 +8,7 @@ import apiRoutes from './routes/index.js';
 import { errorHandler, notFoundHandler } from './middleware/errorHandler.js';
 
 const app = express();
+app.set('trust proxy', 1);
 
 // Security headers and CORS (allow cross-origin image loading for uploaded previews)
 app.use(

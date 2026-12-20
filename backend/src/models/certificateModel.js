@@ -10,6 +10,8 @@ const CERTIFICATE_SELECT = `
     c.ipfs_cid,
     c.metadata_hash,
     c.pdf_path,
+    c.pdf_ipfs_cid,
+    (c.pdf_data IS NOT NULL) AS has_persisted_pdf,
     c.issued_at,
     u.full_name AS user_name,
     u.email AS user_email,
@@ -52,6 +54,8 @@ function formatCertificateRow(row) {
     ipfsCid: row.ipfs_cid,
     metadataHash: row.metadata_hash,
     pdfPath: row.pdf_path || null,
+    pdfIpfsCid: row.pdf_ipfs_cid || null,
+    hasPersistedPdf: Boolean(row.has_persisted_pdf),
     issuedAt: row.issued_at,
     userName: row.user_name,
     userEmail: row.user_email,
@@ -118,4 +122,37 @@ export async function updateCertificatePdfPath(certificateId, pdfPath) {
     `UPDATE certificates SET pdf_path = $1 WHERE id = $2`,
     [pdfPath, certificateId]
   );
+}
+
+export async function updateCertificatePdfStorage(
+  certificateId,
+  { pdfPath, pdfIpfsCid = null, pdfData = null }
+) {
+  await query(
+    `UPDATE certificates
+     SET pdf_path = $1,
+         pdf_ipfs_cid = COALESCE($2, pdf_ipfs_cid),
+         pdf_data = COALESCE($3, pdf_data)
+     WHERE id = $4`,
+    [pdfPath, pdfIpfsCid, pdfData, certificateId]
+  );
+}
+
+export async function findCertificatePdfByCode(certificateCode) {
+  const result = await query(
+    `SELECT id, certificate_code, pdf_path, pdf_ipfs_cid, pdf_data
+     FROM certificates
+     WHERE UPPER(certificate_code) = UPPER($1)
+     LIMIT 1`,
+    [certificateCode.trim()]
+  );
+  const row = result.rows[0];
+  if (!row) return null;
+  return {
+    id: row.id,
+    certificateCode: row.certificate_code,
+    pdfPath: row.pdf_path || null,
+    pdfIpfsCid: row.pdf_ipfs_cid || null,
+    pdfData: row.pdf_data || null,
+  };
 }

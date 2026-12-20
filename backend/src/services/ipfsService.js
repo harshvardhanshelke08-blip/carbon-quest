@@ -28,6 +28,9 @@ export function detectImageMimeType(buffer) {
   ) {
     return 'image/webp';
   }
+  if (buffer.subarray(0, 5).toString('ascii') === '%PDF-') {
+    return 'application/pdf';
+  }
 
   return 'application/octet-stream';
 }
@@ -37,7 +40,7 @@ function mapIpfsNetworkError(err, actionLabel) {
 
   if (err?.name === 'TimeoutError' || err?.name === 'AbortError') {
     return new AppError(
-      `IPFS Kubo request timed out while ${actionLabel}. Please ensure the Kubo daemon is running.`,
+      `IPFS request timed out while ${actionLabel}. Please try again shortly.`,
       504
     );
   }
@@ -45,7 +48,9 @@ function mapIpfsNetworkError(err, actionLabel) {
   const code = err?.cause?.code || err?.code;
   if (code === 'ECONNREFUSED' || code === 'EHOSTUNREACH') {
     return new AppError(
-      'Local IPFS Kubo node is currently unreachable. Start the Kubo daemon and retry.',
+      env.ipfsProvider === 'pinata'
+        ? 'Hosted Pinata IPFS service is currently unreachable.'
+        : 'Local IPFS Kubo node is currently unreachable. Start the Kubo daemon and retry.',
       503
     );
   }
@@ -56,47 +61,170 @@ function mapIpfsNetworkError(err, actionLabel) {
   );
 }
 
-export async function uploadFileToIpfs(filePath, fileName, mimeType) {
-  const fileBuffer = await fs.readFile(filePath);
+async function uploadBufferToKubo(fileBuffer, fileName, mimeType) {
   const formData = new FormData();
   const blob = new Blob([fileBuffer], { type: mimeType });
   formData.append('file', blob, fileName);
 
-  try {
-    const response = await fetch(
-      `${env.kuboApiUrl}/add?pin=true&cid-version=1`,
-      {
-        method: 'POST',
-        body: formData,
-        signal: AbortSignal.timeout(env.ipfsTimeoutMs),
-      }
+  const response = await fetch(
+    `${env.kuboApiUrl}/add?pin=true&cid-version=1`,
+    {
+      method: 'POST',
+      body: formData,
+      signal: AbortSignal.timeout(env.ipfsTimeoutMs),
+    }
+  );
+
+  if (!response.ok) {
+    const errText = await response.text().catch(() => '');
+    throw new AppError(
+      `Kubo IPFS upload failed (HTTP ${response.status}): ${errText || 'Unknown error'}`,
+      502
     );
-
-    if (!response.ok) {
-      const errText = await response.text().catch(() => '');
-      throw new AppError(
-        `Kubo IPFS upload failed (HTTP ${response.status}): ${errText || 'Unknown error'}`,
-        502
-      );
-    }
-
-    const rawText = await response.text();
-    // Kubo may return NDJSON lines; take the last non-empty JSON line
-    const lines = rawText.trim().split('\n').filter(Boolean);
-    const lastJson = JSON.parse(lines[lines.length - 1]);
-
-    if (!lastJson?.Hash) {
-      throw new AppError('Kubo IPFS response did not include a CID hash.', 502);
-    }
-
-    return {
-      cid: lastJson.Hash,
-      size: Number(lastJson.Size || fileBuffer.length),
-      name: lastJson.Name || fileName,
-    };
-  } catch (err) {
-    throw mapIpfsNetworkError(err, 'uploading photograph');
   }
+
+  const rawText = await response.text();
+  const lines = rawText.trim().split('\n').filter(Boolean);
+  const lastJson = JSON.parse(lines[lines.length - 1]);
+
+  if (!lastJson?.Hash) {
+    throw new AppError('Kubo IPFS response did not include a CID hash.', 502);
+  }
+
+  return {
+    cid: lastJson.Hash,
+    size: Number(lastJson.Size || fileBuffer.length),
+    name: lastJson.Name || fileName,
+  };
+}
+
+async function uploadBufferToPinata(fileBuffer, fileName, mimeType) {
+  if (!env.pinataJwt) {
+    throw new AppError(
+      'Pinata IPFS credentials are not configured on the backend (set PINATA_JWT).',
+      503
+    );
+  }
+
+  const formData = new FormData();
+  const blob = new Blob([fileBuffer], { type: mimeType });
+  formData.append('file', blob, fileName);
+  formData.append('pinataMetadata', JSON.stringify({ name: fileName }));
+  formData.append('pinataOptions', JSON.stringify({ cidVersion: 1 }));
+
+  const response = await fetch('https://api.pinata.cloud/pinning/pinFileToIPFS', {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${env.pinataJwt}`,
+    },
+    body: formData,
+    signal: AbortSignal.timeout(env.ipfsTimeoutMs),
+  });
+
+  if (!response.ok) {
+    throw new AppError(
+      `Pinata IPFS upload failed (HTTP ${response.status}). Check PINATA_JWT permissions.`,
+      response.status === 401 || response.status === 403 ? 503 : 502
+    );
+  }
+
+  const payload = await response.json();
+  if (!payload?.IpfsHash) {
+    throw new AppError('Pinata IPFS response did not include an IpfsHash CID.', 502);
+  }
+
+  return {
+    cid: payload.IpfsHash,
+    size: Number(payload.PinSize || fileBuffer.length),
+    name: fileName,
+  };
+}
+
+export async function uploadBufferToIpfs(fileBuffer, fileName, mimeType) {
+  try {
+    if (env.ipfsProvider === 'pinata') {
+      return await uploadBufferToPinata(fileBuffer, fileName, mimeType);
+    }
+    return await uploadBufferToKubo(fileBuffer, fileName, mimeType);
+  } catch (err) {
+    throw mapIpfsNetworkError(err, 'uploading file');
+  }
+}
+
+export async function uploadFileToIpfs(filePath, fileName, mimeType) {
+  const fileBuffer = await fs.readFile(filePath);
+  return uploadBufferToIpfs(fileBuffer, fileName, mimeType);
+}
+
+async function getFileFromKubo(cleanCid) {
+  const response = await fetch(
+    `${env.kuboApiUrl}/cat?arg=${encodeURIComponent(cleanCid)}`,
+    {
+      method: 'POST',
+      signal: AbortSignal.timeout(env.ipfsTimeoutMs),
+    }
+  );
+
+  if (!response.ok) {
+    const errText = await response.text().catch(() => '');
+    if (response.status === 500 && errText.toLowerCase().includes('not found')) {
+      throw new AppError(`IPFS object not found for CID: ${cleanCid}`, 404);
+    }
+    throw new AppError(
+      `Kubo IPFS retrieval failed (HTTP ${response.status}): ${errText || 'Unknown error'}`,
+      502
+    );
+  }
+
+  const buffer = Buffer.from(await response.arrayBuffer());
+  return {
+    buffer,
+    mimeType: detectImageMimeType(buffer),
+  };
+}
+
+async function getFileFromPinata(cleanCid) {
+  const primaryBase = `https://${env.pinataGatewayDomain}/ipfs/${encodeURIComponent(cleanCid)}`;
+  const primaryUrl = env.pinataGatewayToken
+    ? `${primaryBase}?pinataGatewayToken=${encodeURIComponent(env.pinataGatewayToken)}`
+    : primaryBase;
+
+  const candidateUrls = [
+    primaryUrl,
+    `https://gateway.pinata.cloud/ipfs/${encodeURIComponent(cleanCid)}`,
+    `https://ipfs.io/ipfs/${encodeURIComponent(cleanCid)}`,
+  ];
+
+  // Deduplicate URLs in case pinataGatewayDomain already is gateway.pinata.cloud
+  const uniqueUrls = [...new Set(candidateUrls)];
+  let lastStatus = null;
+
+  for (const url of uniqueUrls) {
+    try {
+      const response = await fetch(url, {
+        method: 'GET',
+        signal: AbortSignal.timeout(env.ipfsTimeoutMs),
+      });
+      if (response.ok) {
+        const buffer = Buffer.from(await response.arrayBuffer());
+        return {
+          buffer,
+          mimeType: detectImageMimeType(buffer),
+        };
+      }
+      lastStatus = response.status;
+    } catch {
+      // Try next public/Pinata gateway
+    }
+  }
+
+  if (lastStatus === 404) {
+    throw new AppError(`IPFS object not found for CID: ${cleanCid}`, 404);
+  }
+  throw new AppError(
+    `Pinata IPFS gateway retrieval failed${lastStatus ? ` (HTTP ${lastStatus})` : ''}.`,
+    502
+  );
 }
 
 export async function getFileFromIpfs(cid) {
@@ -104,39 +232,57 @@ export async function getFileFromIpfs(cid) {
     throw new AppError('Invalid IPFS CID format.', 400);
   }
 
+  const cleanCid = cid.trim();
   try {
-    const response = await fetch(
-      `${env.kuboApiUrl}/cat?arg=${encodeURIComponent(cid.trim())}`,
-      {
-        method: 'POST',
-        signal: AbortSignal.timeout(env.ipfsTimeoutMs),
-      }
-    );
-
-    if (!response.ok) {
-      const errText = await response.text().catch(() => '');
-      if (response.status === 500 && errText.toLowerCase().includes('not found')) {
-        throw new AppError(`IPFS object not found for CID: ${cid}`, 404);
-      }
-      throw new AppError(
-        `Kubo IPFS retrieval failed (HTTP ${response.status}): ${errText || 'Unknown error'}`,
-        502
-      );
+    if (env.ipfsProvider === 'pinata') {
+      return await getFileFromPinata(cleanCid);
     }
-
-    const arrayBuffer = await response.arrayBuffer();
-    const buffer = Buffer.from(arrayBuffer);
-
-    return {
-      buffer,
-      mimeType: detectImageMimeType(buffer),
-    };
+    return await getFileFromKubo(cleanCid);
   } catch (err) {
-    throw mapIpfsNetworkError(err, 'retrieving photograph');
+    throw mapIpfsNetworkError(err, 'retrieving file');
   }
 }
 
 export async function checkIpfsHealth() {
+  if (env.ipfsProvider === 'pinata') {
+    if (!env.pinataJwt) {
+      return {
+        status: 'not_configured',
+        provider: 'pinata',
+        error: 'PINATA_JWT is missing',
+      };
+    }
+
+    try {
+      const response = await fetch('https://api.pinata.cloud/data/testAuthentication', {
+        method: 'GET',
+        headers: {
+          Authorization: `Bearer ${env.pinataJwt}`,
+        },
+        signal: AbortSignal.timeout(4000),
+      });
+      if (!response.ok) {
+        return {
+          status: 'unreachable',
+          provider: 'pinata',
+          httpStatus: response.status,
+        };
+      }
+      const data = await response.json();
+      return {
+        status: 'connected',
+        provider: 'pinata',
+        message: data.message || 'Authenticated',
+      };
+    } catch (err) {
+      return {
+        status: 'disconnected',
+        provider: 'pinata',
+        error: env.nodeEnv === 'development' ? err.message : 'Pinata IPFS unreachable',
+      };
+    }
+  }
+
   try {
     const response = await fetch(`${env.kuboApiUrl}/version`, {
       method: 'POST',
@@ -144,17 +290,19 @@ export async function checkIpfsHealth() {
     });
 
     if (!response.ok) {
-      return { status: 'unreachable', httpStatus: response.status };
+      return { status: 'unreachable', provider: 'kubo', httpStatus: response.status };
     }
 
     const data = await response.json();
     return {
       status: 'connected',
+      provider: 'kubo',
       version: data.Version,
     };
   } catch (err) {
     return {
       status: 'disconnected',
+      provider: 'kubo',
       error: env.nodeEnv === 'development' ? err.message : 'IPFS daemon unreachable',
     };
   }
