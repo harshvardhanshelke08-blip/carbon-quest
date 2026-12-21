@@ -106,6 +106,42 @@ async function uploadBufferToPinata(fileBuffer, fileName, mimeType) {
     );
   }
 
+  // Try Pinata V3 Files API first (standard for current Pinata API keys)
+  const v3FormData = new FormData();
+  v3FormData.append('file', new Blob([fileBuffer], { type: mimeType }), fileName);
+  v3FormData.append('network', 'public');
+  v3FormData.append('name', fileName);
+
+  const v3Response = await fetch('https://uploads.pinata.cloud/v3/files', {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${env.pinataJwt}`,
+    },
+    body: v3FormData,
+    signal: AbortSignal.timeout(env.ipfsTimeoutMs),
+  });
+
+  if (v3Response.ok) {
+    const v3Payload = await v3Response.json();
+    const cid = v3Payload?.data?.cid;
+    if (!cid) {
+      throw new AppError('Pinata V3 IPFS response did not include a CID.', 502);
+    }
+    return {
+      cid,
+      size: Number(v3Payload.data.size || fileBuffer.length),
+      name: v3Payload.data.name || fileName,
+    };
+  }
+
+  // Fall back to legacy Pinata V1 pinning API if V3 rejects the key's scope
+  if (v3Response.status !== 401 && v3Response.status !== 403) {
+    throw new AppError(
+      `Pinata IPFS upload failed (HTTP ${v3Response.status}).`,
+      502
+    );
+  }
+
   const formData = new FormData();
   const blob = new Blob([fileBuffer], { type: mimeType });
   formData.append('file', blob, fileName);
